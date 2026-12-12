@@ -1,6 +1,6 @@
 {
   "name": "@dsh-desktop-pro/console",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "description": "DSH Desktop Pro management console: static SPA served by the management server",
   "private": true,
   "type": "module",
