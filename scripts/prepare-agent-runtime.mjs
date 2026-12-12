@@ -23,8 +23,8 @@ import { copyFile, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promise
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isSignedDocument, verifyDocument } from '@dsh-desktop-pro/protocol'
+import { AGENT_RUNTIME_PUBLIC_KEYS } from '../src/main/agent-runtime-keys.ts'
 import {
-  AGENT_RUNTIME_PUBLIC_KEYS,
   loadPinManifest,
   MAX_MANIFEST_JSON_BYTES,
   validateAgentRuntimeManifest,
@@ -223,6 +223,6 @@ async function main() {
   console.log(`✓ Prepared Agent runtime pack for ${platform}: ${destZip}`)
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   await main()
 }

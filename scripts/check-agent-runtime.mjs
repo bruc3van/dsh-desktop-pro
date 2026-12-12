@@ -22,6 +22,7 @@ import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { generateOrganizationKey, signDocument } from '@dsh-desktop-pro/protocol'
 import { pruneBeforeLicenseCollection, pruneRuntimeStage } from './lib/prune-agent-runtime.mjs'
+import { unpackVerifiedWinRuntime } from './prepare-agent-runtime.mjs'
 
 const work = mkdtempSync(join(tmpdir(), 'dsh-agent-runtime-check-'))
 const outMjs = join(work, 'agent-runtime.mjs')
@@ -1944,6 +1945,37 @@ try {
     assert.equal(existsSync(join(p2ClientHome, 'runtimes', 'agent')), false)
     assert.equal(existsSync(join(p2ResRuntime, '3.12.16-r2', 'LICENSES', 'CPython.txt')), true, 'remove() must never delete preinstalled app dir')
     console.log('✓ P2 preinstalled unpacked runtime zero-copy activation, verification, tamper handling, upgrade, remove(), and org pin verified')
+  }
+
+  // 14. prepare-agent-runtime unpackVerifiedWinRuntime import & verification contract
+  {
+    const winPackZip = join(work, 'win-preunpack.zip')
+    await buildSignedZip(winPackZip, {
+      runtimeVersion: '3.12.16-r7',
+      platform: 'win-x64',
+      symlinks: [],
+    })
+    const winUnpackOut = join(work, 'win-preunpack-out')
+    const res = await unpackVerifiedWinRuntime(winPackZip, winUnpackOut, '3.12.16-r7', rotatedKeys)
+    assert.equal(existsSync(join(res.versionDir, 'runtime.json')), true)
+    assert.equal(existsSync(join(res.versionDir, 'node_modules', 'docx', 'index.js')), true)
+
+    await assert.rejects(
+      () => unpackVerifiedWinRuntime(winPackZip, winUnpackOut, '3.12.16-r8', rotatedKeys),
+      /version mismatch/,
+    )
+    const unsignedWinZip = join(work, 'win-preunpack-unsigned.zip')
+    await buildSignedZip(unsignedWinZip, {
+      runtimeVersion: '3.12.16-r7',
+      platform: 'win-x64',
+      symlinks: [],
+      signed: false,
+    })
+    await assert.rejects(
+      () => unpackVerifiedWinRuntime(unsignedWinZip, winUnpackOut, '3.12.16-r7', rotatedKeys),
+      /official signature/,
+    )
+    console.log('✓ prepare-agent-runtime unpackVerifiedWinRuntime verified')
   }
 
   console.log('✓ blind-review security and edge-case regressions verified')
