@@ -350,12 +350,21 @@ try {
         throw new Error(label + ' resolved wrong python executable: ' + actualExe + ' (expected ' + pyExe + ')')
       }
     }
+    const agentPythonEnv = {
+      PYTHONNOUSERSITE: '1',
+      PYTHONDONTWRITEBYTECODE: '1',
+      PYTHONUTF8: '1',
+      MPLBACKEND: 'Agg',
+      PIP_NO_INDEX: '1',
+      PIP_DISABLE_PIP_VERSION_CHECK: '1',
+      NODE_PATH: join(currentRuntime, 'node_modules'),
+    }
     if (process.platform === 'win32') {
       // Simulate Windows env and verify prepended runtime resolves first.
       const pwshEnv = {
         ...childEnv,
+        ...agentPythonEnv,
         Path: pyBinDir + ';' + (process.env['Path'] ?? process.env['PATH'] ?? 'C:\\Windows\\System32'),
-        NODE_PATH: join(currentRuntime, 'node_modules'),
       }
       const pyTest = spawnSync('pwsh', [
         '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
@@ -377,8 +386,8 @@ try {
     } else {
       const bashEnv = {
         ...childEnv,
+        ...agentPythonEnv,
         PATH: pyBinDir + ':/usr/bin:/bin',
-        NODE_PATH: join(currentRuntime, 'node_modules'),
       }
       const bashTest = spawnSync('/bin/bash', [
         '-c',
