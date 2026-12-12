@@ -242,7 +242,7 @@ assert.equal(isMandatoryUpdate({ force: true }, '0.11.0', '0.11.0'), false)
   const controllerElectronStub = join(work, 'electron-controller-stub.mjs')
   writeFileSync(controllerElectronStub, `
     import { EventEmitter } from 'node:events'
-    export const app = { isPackaged: true, quit: () => {}, getPath: () => '' }
+    export const app = { isPackaged: true, quit: () => {}, getPath: () => '', setActivationPolicy: () => {} }
     export const dialog = { showMessageBox: async () => ({ response: 0 }) }
     export const shell = { openPath: async () => '', showItemInFolder: () => {} }
     export const net = { fetch: (...args) => globalThis.__controllerFetch(...args) }
@@ -251,6 +251,7 @@ assert.equal(isMandatoryUpdate({ force: true }, '0.11.0', '0.11.0'), false)
         super()
         this.opts = opts
         this._destroyed = false
+        this._visible = false
         this.webContents = new EventEmitter()
         this.webContents.isDestroyed = () => this._destroyed
         this.webContents.executeJavaScript = async () => 480
@@ -258,9 +259,14 @@ assert.equal(isMandatoryUpdate({ force: true }, '0.11.0', '0.11.0'), false)
         globalThis.__createdPromptWindows.push(this)
       }
       isDestroyed() { return this._destroyed }
-      isVisible() { return false }
+      isVisible() { return this._visible }
+      isMinimized() { return false }
+      restore() {}
+      isAlwaysOnTop() { return false }
+      setAlwaysOnTop() {}
+      moveTop() {}
       focus() {}
-      show() {}
+      show() { this._visible = true }
       showInactive() {}
       getContentSize() { return [580, 520] }
       setContentSize() {}
@@ -297,7 +303,7 @@ assert.equal(isMandatoryUpdate({ force: true }, '0.11.0', '0.11.0'), false)
     : process.platform === 'darwin'
       ? (process.arch === 'arm64' ? 'mac-arm64' : 'mac-x64')
       : (process.arch === 'arm64' ? 'linux-arm64' : 'linux-x64')
-  const makeHarness = () => {
+  const makeHarness = (mainWindow = null) => {
     globalThis.__createdPromptWindows = []
     globalThis.__failPromptLoadUrl = false
     let policy = { feedUrl: 'https://intranet.local/v1/client-updates/latest.json', force: true, minVersion: '99.0.0' }
@@ -308,7 +314,7 @@ assert.equal(isMandatoryUpdate({ force: true }, '0.11.0', '0.11.0'), false)
       patchSettings: () => {},
       desktopClientVersion: () => '0.10.0',
       clientHome: () => join(work, 'ctrl-home'),
-      getMainWindow: () => null,
+      getMainWindow: () => mainWindow,
       mainWindowShowsRemote: () => false,
       refreshTrayMenu: () => {},
       localeChinese: () => true,
@@ -371,6 +377,26 @@ assert.equal(isMandatoryUpdate({ force: true }, '0.11.0', '0.11.0'), false)
   hOk.ctrl.onManagedUpdatesChanged()
   assert.equal(hOk.ctrl.getUpdatePromptWindow(), null, 'lifting force destroys mandatory prompt')
   assert.equal(hOk.clearedCount(), 1, 'lifting force notifies startup to resume')
+
+  // Case 5: Hidden mainWindow must not become modal parent of update prompt; visible mainWindow does.
+  if (!(process.env.DSH_DESKTOP_ALLOW_UNSAFE === '1' && process.env.DSH_DESKTOP_TEST_BACKGROUND === '1')) {
+    const info = { currentVersion: '0.10.0', availableVersion: '99.0.0', downloadUrl: 'https://intranet.local/setup.bin', fileName: 'setup.bin' }
+    const hiddenMain = { isDestroyed: () => false, isVisible: () => false }
+    const hHidden = makeHarness(hiddenMain)
+    assert.equal(await hHidden.ctrl.showUpdateAvailableDialog(info, false), true)
+    const hiddenPrompt = globalThis.__createdPromptWindows.at(-1)
+    assert.equal(hiddenPrompt.opts.parent, undefined, 'hidden mainWindow must not become modal parent')
+    assert.equal(hiddenPrompt.opts.modal, undefined, 'hidden mainWindow must not set modal')
+    hiddenPrompt.destroy()
+
+    const visibleMain = { isDestroyed: () => false, isVisible: () => true }
+    const hVisible = makeHarness(visibleMain)
+    assert.equal(await hVisible.ctrl.showUpdateAvailableDialog(info, false), true)
+    const visiblePrompt = globalThis.__createdPromptWindows.at(-1)
+    assert.equal(visiblePrompt.opts.parent, visibleMain, 'visible mainWindow is attached as modal parent')
+    assert.equal(visiblePrompt.opts.modal, true, 'visible mainWindow sets modal')
+    visiblePrompt.destroy()
+  }
 
   // Verify main entrypoint guards launchWindow against haltedForMandatoryUpdate and restores full startup when cleared.
   const mainIndexSource = readFileSync(join(APP_DIR, 'src', 'main', 'index.ts'), 'utf8')

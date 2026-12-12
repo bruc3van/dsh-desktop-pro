@@ -18,7 +18,7 @@
   },
   "packageManager": "pnpm@11.16.0",
   "scripts": {
-    "build:shell": "esbuild src/main/index.ts --bundle --platform=node --format=esm --external:electron --outfile=.build/main.mjs && esbuild src/main/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=.build/preload.cjs && esbuild src/main/runtime-launcher.ts --bundle --platform=node --format=esm --external:electron --outfile=.build/runtime-launcher.mjs && esbuild src/main/dsh-cli.ts --bundle --platform=node --format=esm --external:electron --outfile=.build/dsh-cli.mjs && esbuild src/main/enterprise/policy-plugin.ts --bundle --platform=node --format=esm --outfile=.build/policy-plugin.mjs",
+    "build:shell": "esbuild src/main/index.ts --bundle --platform=node --format=esm --external:electron --outfile=.build/main.mjs && esbuild src/main/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=.build/preload.cjs && esbuild src/main/runtime-launcher.ts --bundle --platform=node --format=esm --external:electron --outfile=.build/runtime-launcher.mjs && esbuild src/main/dsh-cli.ts --bundle --platform=node --format=esm --external:electron --outfile=.build/dsh-cli.mjs && esbuild src/main/enterprise/policy-plugin.ts --bundle --platform=node --format=esm --outfile=.build/policy-plugin.mjs && esbuild src/main/agent-runtime-worker.ts --bundle --platform=node --format=esm --outfile=.build/agent-runtime-worker.mjs",
     "build:workbench-plugin": "node scripts/build-workbench-plugin.mjs",
     "build": "npm run build:shell && npm run build:workbench-plugin",
     "prepare:runtime": "node scripts/prepare-runtime.mjs",

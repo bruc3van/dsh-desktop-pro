@@ -2,7 +2,7 @@ import { linuxPackageType } from './linux-package.ts'
 import { linuxDownloadInstructions } from './linux-update-copy.ts'
 import { preflightMacUpdate, prepareMacUpdate } from './mac-update.ts'
 import { mainContentHeightScript } from './window-content.ts'
-import { backgroundTestWindows, showDesktopWindow, useNativeWindowModals } from './window-presentation.ts'
+import { showDesktopWindow, useNativeWindowModals, visibleDialogParent } from './window-presentation.ts'
 import { app, BrowserWindow, dialog, net, shell } from 'electron'
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
@@ -280,11 +280,11 @@ export function createUpdateController(services: Options) {
         updatePromptMandatory = false
         previous.destroy()
       } else {
-        if (!backgroundTestWindows) updatePromptWindow.focus()
+        showDesktopWindow(updatePromptWindow, true)
         return true
       }
     }
-    const owner = mainWindow
+    const owner = visibleDialogParent(mainWindow)
     const prompt = new BrowserWindow({
       width: 580,
       height: 590,
@@ -301,7 +301,7 @@ export function createUpdateController(services: Options) {
       closable: !mandatory,
       backgroundColor: windowBackgroundColor(),
       show: false,
-      ...(owner !== null && !owner.isDestroyed() ? { parent: owner, modal: useNativeWindowModals } : {}),
+      ...(owner !== null ? { parent: owner, modal: useNativeWindowModals } : {}),
       webPreferences: {
         contextIsolation: true,
         sandbox: true,
@@ -327,7 +327,7 @@ export function createUpdateController(services: Options) {
         .finally(() => {
           if (!initialRevealDone && !prompt.isDestroyed()) {
             initialRevealDone = true
-            showDesktopWindow(prompt)
+            showDesktopWindow(prompt, true)
           }
         })
     })
@@ -429,8 +429,8 @@ export function createUpdateController(services: Options) {
         message: busyMessage,
         buttons: ['OK'],
       }
-      const owner = mainWindow
-      if (owner === null || owner.isDestroyed()) void dialog.showMessageBox(options)
+      const owner = visibleDialogParent(mainWindow)
+      if (owner === null) void dialog.showMessageBox(options)
       else void dialog.showMessageBox(owner, options)
       return
     }
@@ -459,8 +459,8 @@ export function createUpdateController(services: Options) {
       ...unsupported && { detail: copy.unsupportedDetail, defaultId: 0, cancelId: 1 },
       buttons: unsupported ? [copy.releases, 'OK'] : ['OK'],
     }
-    const owner = mainWindow
-    const answered = owner === null || owner.isDestroyed()
+    const owner = visibleDialogParent(mainWindow)
+    const answered = owner === null
       ? dialog.showMessageBox(options)
       : dialog.showMessageBox(owner, options)
     // The page opens in the system browser, so this process is done either way;
@@ -583,8 +583,8 @@ export function createUpdateController(services: Options) {
       defaultId: 0,
       cancelId: 1,
     }
-    const owner = mainWindow
-    const shown = owner === null || owner.isDestroyed()
+    const owner = visibleDialogParent(mainWindow)
+    const shown = owner === null
       ? dialog.showMessageBox(options)
       : dialog.showMessageBox(owner, options)
     void shown.then((answer) => {

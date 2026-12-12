@@ -11,7 +11,7 @@ const originalWarn = console.warn
 try {
   const outfile = join(home, 'state.mjs')
   await build({ entryPoints: ['src/main/window-state.ts'], bundle: true, platform: 'node', format: 'esm', outfile })
-  const { resolveWindowState, createWindowStateStore, trackWindowState, guardWindowVisibility, centeredWindowBounds } = await import(pathToFileURL(outfile).href)
+  const { resolveWindowState, createWindowStateStore, trackWindowState, guardWindowVisibility, centeredWindowBounds, markWindowReveal } = await import(pathToFileURL(outfile).href)
   const primary = { x: 0, y: 0, width: 1920, height: 1040 }
   const secondary = { x: -1920, y: -200, width: 1920, height: 1080 }
   const saved = { bounds: { x: -1800, y: -100, width: 1200, height: 800 }, maximized: true }
@@ -133,6 +133,145 @@ try {
   await new Promise(resolve => setTimeout(resolve, 150))
   assert.equal(guarded.bounds.x, 360)
   displays.emit('display-metrics-changed')
+  // Empty display list during sleep/KVM churn must not trigger relocation or unmaximize.
+  {
+    const emptyTestWin = new Window()
+    emptyTestWin.maximized = true
+    emptyTestWin.bounds = { ...saved.bounds }
+    let unmaxCalls = 0
+    emptyTestWin.unmaximize = () => { unmaxCalls += 1 }
+    const ensureEmpty = guardWindowVisibility(emptyTestWin, displays)
+    areas = []
+    ensureEmpty()
+    assert.equal(unmaxCalls, 0, 'empty display list must not unmaximize')
+    assert.equal(emptyTestWin.changes, 0, 'empty display list must not relocate')
+    areas = [primary]
+    emptyTestWin.destroyed = true
+    emptyTestWin.emit('closed')
+  }
+  // User reveals a hidden maximized window before pending display recovery settles: stay visible.
+  {
+    areas = [primary]
+    guarded.fullscreen = false
+    guarded.maximized = true
+    guarded.visible = false
+    guarded.bounds = { ...saved.bounds }
+    ensure()
+    markWindowReveal(guarded)
+    guarded.visible = true
+    guarded.emit('show')
+    await new Promise(resolve => setTimeout(resolve, 250))
+    assert.equal(guarded.bounds.x, 360, 'revealed window still relocates onto active display')
+    assert.equal(guarded.maximized, true, 'revealed window restores maximized state')
+    assert.equal(guarded.visible, true, 'recovery must not hide a window revealed mid-transition')
+  }
+  // Reconnecting the original display clears pending recovery without further unmaximize calls.
+  {
+    const deferredWin = new Window()
+    deferredWin.maximized = true
+    deferredWin.visible = false
+    deferredWin.bounds = { ...saved.bounds }
+    let unmaxCalls = 0
+    deferredWin.unmaximize = () => { unmaxCalls += 1 }
+    const ensureDeferred = guardWindowVisibility(deferredWin, displays)
+    areas = [primary]
+    ensureDeferred()
+    assert.equal(unmaxCalls, 1)
+    areas = [primary, secondary]
+    ensureDeferred()
+    assert.equal(unmaxCalls, 1, 'reconnected display clears stale recovery state')
+    deferredWin.visible = true
+    Window.prototype.unmaximize.call(deferredWin)
+    await new Promise(resolve => setTimeout(resolve, 150))
+    assert.equal(deferredWin.visible, true, 'stale recovery does not hide window after display reconnect')
+    assert.equal(deferredWin.bounds.x, saved.bounds.x, 'reconnected display preserves original bounds')
+    deferredWin.destroyed = true
+    deferredWin.emit('closed')
+  }
+  // Mid-recovery display changes:
+  // A. Primary workArea changes and a new display attaches before unmaximize settles -> relocates onto latest primary.
+  {
+    const midWin = new Window()
+    midWin.maximized = true
+    midWin.visible = false
+    midWin.bounds = { ...saved.bounds }
+    let deferUnmaximize = true
+    midWin.unmaximize = () => {
+      if (!deferUnmaximize) Window.prototype.unmaximize.call(midWin)
+    }
+    const ensureMid = guardWindowVisibility(midWin, displays)
+    areas = [primary]
+    ensureMid()
+    const resizedPrimary = { x: 100, y: 40, width: 1600, height: 900 }
+    const tertiary = { x: 2000, y: 0, width: 1280, height: 800 }
+    const origPrimary = primary
+    displays.getPrimaryDisplay = () => ({ workArea: areas[0] ?? origPrimary })
+    areas = [resizedPrimary, tertiary]
+    displays.emit('display-added')
+    await new Promise(resolve => setTimeout(resolve, 150))
+    deferUnmaximize = false
+    Window.prototype.unmaximize.call(midWin)
+    await new Promise(resolve => setTimeout(resolve, 150))
+    assert.equal(midWin.bounds.x, 300, 'relocates onto latest primary work area after mid-recovery display change')
+    assert.equal(midWin.maximized, true, 'restores maximized mode onto latest display')
+    assert.equal(midWin.visible, false, 'preserves hidden tray state across mid-recovery display change')
+    displays.getPrimaryDisplay = () => ({ workArea: origPrimary })
+    midWin.destroyed = true
+    midWin.emit('closed')
+  }
+  // B. Original display reconnects during the 100ms debounce after unmaximize -> restores normal bounds, maximized & hidden.
+  {
+    const debounceWin = new Window()
+    debounceWin.maximized = true
+    debounceWin.visible = false
+    debounceWin.bounds = { ...saved.bounds }
+    const ensureDebounce = guardWindowVisibility(debounceWin, displays)
+    areas = [primary]
+    ensureDebounce()
+    areas = [primary, secondary]
+    await new Promise(resolve => setTimeout(resolve, 150))
+    assert.equal(debounceWin.bounds.x, saved.bounds.x, 'mid-debounce display reconnect restores original normal bounds')
+    assert.equal(debounceWin.maximized, true, 'mid-debounce display reconnect restores maximized mode')
+    assert.equal(debounceWin.visible, false, 'mid-debounce display reconnect preserves hidden state')
+    debounceWin.destroyed = true
+    debounceWin.emit('closed')
+  }
+  // C. Fullscreen + maximized window becomes visible on reconnected display after leave-full-screen -> restores fullscreen & hidden, clears relocating.
+  {
+    const fsMaxWin = new Window()
+    fsMaxWin.fullscreen = true
+    fsMaxWin.maximized = true
+    fsMaxWin.visible = false
+    fsMaxWin.bounds = { ...saved.bounds }
+    const writes = []
+    trackWindowState(fsMaxWin, state => writes.push(state))
+    let holdExit = true
+    fsMaxWin.setFullScreen = (val) => {
+      fsMaxWin.fullscreen = val
+      if (!holdExit) fsMaxWin.emit(val ? 'enter-full-screen' : 'leave-full-screen')
+    }
+    const ensureFsMax = guardWindowVisibility(fsMaxWin, displays)
+    areas = [primary]
+    ensureFsMax()
+    assert.equal(fsMaxWin.fullscreen, false)
+    assert.equal(fsMaxWin.maximized, true)
+    areas = [primary, secondary]
+    holdExit = false
+    fsMaxWin.emit('leave-full-screen')
+    await new Promise(resolve => setTimeout(resolve, 150))
+    assert.equal(fsMaxWin.fullscreen, true, 'restores fullscreen when reconnected display makes maximized window visible')
+    assert.equal(fsMaxWin.visible, false, 'preserves hidden state after restoring fullscreen')
+    // Clear fullscreen and verify trackWindowState persists moves (proves relocating was cleared).
+    fsMaxWin.fullscreen = false
+    fsMaxWin.maximized = false
+    fsMaxWin.bounds = { ...saved.bounds, x: -1450 }
+    fsMaxWin.emit('move')
+    await new Promise(resolve => setTimeout(resolve, 350))
+    assert.equal(writes.at(-1)?.bounds.x, -1450, 'relocating flag cleared so trackWindowState resumes saving')
+    fsMaxWin.destroyed = true
+    fsMaxWin.emit('closed')
+  }
+  areas = [primary]
   guarded.destroyed = true
   guarded.emit('closed')
   const changes = guarded.changes

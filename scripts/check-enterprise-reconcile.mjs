@@ -1045,6 +1045,34 @@ try {
       await new Promise(resolve => mockServer.close(resolve))
     }
   }
+  {
+    const modeDirDefault = join(work, 'python-mode-default')
+    const modeClientDefault = join(work, 'python-mode-default-client')
+    mkdirSync(modeDirDefault, { recursive: true })
+    mkdirSync(modeClientDefault, { recursive: true })
+    writeFileSync(join(modeDirDefault, 'managed.json'), JSON.stringify(state))
+    const defaultCtrl = createEnterpriseController({
+      clientHome: modeClientDefault, managedDir: modeDirDefault, clientVersion: '1.0.0', chinese: () => true,
+      policyPluginPath: () => policy, secrets: () => PLAIN_CODEC, openBrowser: async () => {},
+      runPluginCommand: async () => ({ ok: true, output: '' }), dshVersion: () => undefined, log: () => {},
+    })
+    assert.equal(defaultCtrl.pythonMode(), 'local-first', 'enterprise pythonMode defaults to local-first when unspecified')
+    defaultCtrl.stop()
+
+    const modeDirBundled = join(work, 'python-mode-bundled')
+    const modeClientBundled = join(work, 'python-mode-bundled-client')
+    mkdirSync(modeDirBundled, { recursive: true })
+    mkdirSync(modeClientBundled, { recursive: true })
+    writeFileSync(join(modeDirBundled, 'managed.json'), JSON.stringify({ ...state, agentRuntime: { python: 'bundled' } }))
+    const bundledCtrl = createEnterpriseController({
+      clientHome: modeClientBundled, managedDir: modeDirBundled, clientVersion: '1.0.0', chinese: () => true,
+      policyPluginPath: () => policy, secrets: () => PLAIN_CODEC, openBrowser: async () => {},
+      runPluginCommand: async () => ({ ok: true, output: '' }), dshVersion: () => undefined, log: () => {},
+    })
+    assert.equal(bundledCtrl.pythonMode(), 'bundled', 'explicit agentRuntime.python = bundled still enforces bundled mode')
+    bundledCtrl.stop()
+    console.log('✓ enterprise pythonMode defaults to local-first and honours explicit bundled policy')
+  }
 } finally {
   rmSync(work, { recursive: true, force: true })
 }

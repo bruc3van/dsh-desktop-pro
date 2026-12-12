@@ -5,7 +5,12 @@ import type { BrowserWindow, Rectangle, Screen } from 'electron'
 interface WindowState { bounds: Rectangle; maximized: boolean }
 const normalBounds = new WeakMap<BrowserWindow, Rectangle>()
 const relocating = new WeakSet<BrowserWindow>()
+const revealHandlers = new WeakMap<BrowserWindow, () => void>()
 const defaults = { width: 1280, height: 820, minWidth: 1024, minHeight: 680 }
+
+export function markWindowReveal(window: BrowserWindow): void {
+  revealHandlers.get(window)?.()
+}
 
 function validBounds(value: unknown): value is Rectangle {
   if (value === null || typeof value !== 'object') return false
@@ -118,18 +123,35 @@ export function guardWindowVisibility(window: BrowserWindow, displays: Screen, m
   let normal = window.getNormalBounds()
   const ensureVisible = (): void => {
     if (adjusting || window.isDestroyed() || window.isMinimized()) return
-    const current = window.getBounds()
     const areas = displays.getAllDisplays().map(display => display.workArea)
+    if (areas.length === 0) return
+    const current = window.getBounds()
     const fullscreen = window.isFullScreen()
     const maximized = window.isMaximized()
     if (fullscreen || maximized) {
       const visible = areas.some(area => Math.min(current.x + current.width, area.x + area.width) > Math.max(current.x, area.x)
         && Math.min(current.y + current.height, area.y + area.height) > Math.max(current.y, area.y))
+      if (visible) {
+        const pending = recovery
+        recovery = undefined
+        if (pending?.fullscreen === true && !fullscreen) {
+          adjusting = true
+          try {
+            if (!pending.visible) window.once('enter-full-screen', () => { if (!window.isDestroyed()) window.hide() })
+            window.setFullScreen(true)
+          } finally {
+            adjusting = false
+            relocating.delete(window)
+          }
+          return
+        }
+        relocating.delete(window)
+        return
+      }
       if (recovery) {
         if (!fullscreen && maximized) window.unmaximize()
         return
       }
-      if (visible) return
       normal = normalBounds.get(window) ?? normal
       recovery = { maximized, fullscreen, visible: window.isVisible() }
       relocating.add(window)
@@ -165,6 +187,9 @@ export function guardWindowVisibility(window: BrowserWindow, displays: Screen, m
     timer = setTimeout(ensureVisible, 100)
     timer.unref()
   }
+  revealHandlers.set(window, () => {
+    if (recovery !== undefined) recovery.visible = true
+  })
   displays.on('display-added', schedule)
   displays.on('display-removed', schedule)
   displays.on('display-metrics-changed', schedule)
@@ -176,6 +201,7 @@ export function guardWindowVisibility(window: BrowserWindow, displays: Screen, m
   window.once('closed', () => {
     clearTimeout(timer)
     relocating.delete(window)
+    revealHandlers.delete(window)
     displays.removeListener('display-added', schedule)
     displays.removeListener('display-removed', schedule)
     displays.removeListener('display-metrics-changed', schedule)

@@ -1279,15 +1279,15 @@ function advancedTab(ctx, profile, users, draft, changed, writable, openJson = f
 
     return panel({
       title: t('Agent 运行环境'),
-      description: t('控制员工电脑上 Agent 执行 Python 脚本及办公库时的运行时来源；企业模式默认强制使用内置运行时'),
+      description: t('控制员工电脑上 Agent 执行 Python 脚本及办公库时的运行时来源；企业模式默认与个人版一致，优先使用本机 Python 3.10+，缺少时自动使用内置运行时'),
       body: [
         field(
           t('Python 运行时策略'),
           select(
             [
-              ['', t('跟随企业默认（强制使用内置运行时）')],
-              ['bundled', t('强制使用内置运行时（推荐，环境一致且不回退本机 Python）')],
-              ['local-first', t('优先使用本机 Python 3.10+（缺少时再回退内置运行时）')],
+              ['', t('跟随默认（自动：本机优先，缺少时使用内置运行时）')],
+              ['local-first', t('自动（优先使用本机 Python 3.10+，缺少时自动使用内置运行时）')],
+              ['bundled', t('强制使用内置运行时（环境一致，不回退本机 Python）')],
             ],
             ar.python ?? '',
             (value) => {

@@ -15,6 +15,7 @@ import {
 export { shouldOfferSharedPluginRecovery }
 import { devOverride } from './development-options.ts'
 import { showPluginRecoveryDialog } from './plugin-recovery-dialog.ts'
+import { visibleDialogParent } from './window-presentation.ts'
 import { killProcessTree } from './process-tree.ts'
 import { sanitizeRuntimeOutput } from './runtime-output.ts'
 import { PNPM_ENTRY_VARIABLE } from './runtime-spawn.ts'
@@ -306,8 +307,8 @@ export function createPluginRecoveryController(services: Options) {
       defaultId: 0,
       cancelId: 1,
     }
-    const owner = services.getMainWindow()
-    const shown = owner === null || owner.isDestroyed()
+    const owner = visibleDialogParent(services.getMainWindow())
+    const shown = owner === null
       ? dialog.showMessageBox(options)
       : dialog.showMessageBox(owner, options)
     void shown.then((answer) => {

@@ -15,6 +15,7 @@ import { assertNoTsEntryPoints } from './ts-entry-guard.mjs'
 
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url))
 await access(join(APP_DIR, '.build', 'policy-plugin.mjs'))
+await access(join(APP_DIR, '.build', 'agent-runtime-worker.mjs'))
 const destination = join(APP_DIR, '.runtime')
 await rm(destination, { recursive: true, force: true })
 

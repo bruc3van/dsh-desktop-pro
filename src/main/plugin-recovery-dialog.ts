@@ -1,6 +1,6 @@
 import { BrowserWindow, screen, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron'
 import { hostTokensCss } from './pages/tokens.ts'
-import { showDesktopWindow, useNativeWindowModals } from './window-presentation.ts'
+import { showDesktopWindow, useNativeWindowModals, visibleDialogParent } from './window-presentation.ts'
 
 const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -45,7 +45,7 @@ export function showConfirmationDialog(owner: BrowserWindow | null, options: Mes
 
 function showClientDialog(owner: BrowserWindow | null, options: MessageBoxOptions, plugins: string[], chinese: boolean, appearance: Pick<BrowserWindowConstructorOptions, 'icon' | 'backgroundColor'>, confirmation: boolean): Promise<number> {
   return new Promise(resolve => {
-    const parent = owner !== null && !owner.isDestroyed() ? owner : undefined
+    const parent = visibleDialogParent(owner) ?? undefined
     const area = (parent ? screen.getDisplayMatching(parent.getBounds()) : screen.getPrimaryDisplay()).workAreaSize
     const prompt = new BrowserWindow({
       ...appearance,
@@ -81,7 +81,7 @@ function showClientDialog(owner: BrowserWindow | null, options: MessageBoxOption
       .then(async () => {
         if (prompt.isDestroyed()) return
         await prompt.webContents.executeJavaScript('document.getElementById("default-action")?.focus()')
-        if (!prompt.isDestroyed()) showDesktopWindow(prompt)
+        if (!prompt.isDestroyed()) showDesktopWindow(prompt, true)
       })
       .catch(() => { if (!prompt.isDestroyed()) prompt.close() })
   })

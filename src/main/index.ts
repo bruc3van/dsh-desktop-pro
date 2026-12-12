@@ -26,7 +26,7 @@ import {
   writeRuntimeNetworkOverlayPatch,
 } from './runtime-network.ts'
 import { brandWindowTitle, createMainWindowFactory, type MainSurface } from './main-window.ts'
-import { buildApplicationMenu, buildDockMenu, buildLinuxApplicationMenu, buildTrayMenu } from './native-menus.ts'
+import { buildApplicationMenu, buildDockMenu, buildLinuxApplicationMenu, buildTrayMenu, trayMenuSignature } from './native-menus.ts'
 import { createPluginRecoveryController } from './plugin-recovery-controller.ts'
 import { showConfirmationDialog } from './plugin-recovery-dialog.ts'
 import { createSettingsCommands } from './settings-commands.ts'
@@ -62,7 +62,7 @@ import { createConnectionController } from './connection-controller.ts'
 import { appOrigin, normalizeServerUrl, originIsLoopback, usesConfiguredServer } from './connection-policy.ts'
 import type { ConnectionFailure } from './connection-types.ts'
 import { devFlag,devOverride } from './development-options.ts'
-import { backgroundTestWindows, showDesktopWindow, useNativeWindowModals } from './window-presentation.ts'
+import { backgroundTestWindows, showDesktopWindow, useNativeWindowModals, visibleDialogParent } from './window-presentation.ts'
 import { createRuntimeCatalog } from './runtime-catalog.ts'
 import { sanitizeRuntimeOutput } from './runtime-output.ts'
 import { createRuntimeSurvivor } from './runtime-survivor.ts'
@@ -115,6 +115,7 @@ type SmartRuntimeId
 } from './smart-runtimes.ts'
 import {
 compareVersions,
+describeFetchError,
 DesktopUpdater,
 type UpdateState
 } from './updater.ts'
@@ -122,6 +123,37 @@ type UpdateState
 /** The built bundle sits at <project>/.build/main.mjs. */
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url))
 const { loadSettings: loadStoredSettings, patchSettings, hasSettingsFile } = createClientSettingsStore(clientHome())
+
+const enterpriseFetch: typeof fetch = async (input, init) => {
+  if (!app.isReady()) return await fetch(input, init)
+  const clonedFallback = input instanceof Request && input.body !== null ? input.clone() : undefined
+  let primaryInit = init
+  let fallbackInit = init
+  let backupBody: ReadableStream<Uint8Array> | undefined
+  if (init?.body instanceof ReadableStream) {
+    const [primaryStream, backupStream] = init.body.tee()
+    backupBody = backupStream
+    primaryInit = { ...init, body: primaryStream }
+    fallbackInit = { ...init, body: backupStream }
+  }
+  const cancelBackup = (): void => {
+    void backupBody?.cancel().catch(() => undefined)
+    void clonedFallback?.body?.cancel().catch(() => undefined)
+  }
+  const target = input instanceof URL ? input.href : input
+  try {
+    const response = await net.fetch(target as string | Request, { credentials: 'omit', ...primaryInit })
+    cancelBackup()
+    return response
+  } catch (error) {
+    if (init?.signal?.aborted === true) {
+      cancelBackup()
+      throw error
+    }
+    console.log('[enterprise] network transport fell back to node fetch: ' + describeFetchError(error))
+    return await fetch(clonedFallback ?? input, fallbackInit)
+  }
+}
 
 /**
  * Organisation management. Inert in personal mode; with an enrollment or a
@@ -135,6 +167,7 @@ const enterprise = createEnterpriseController({
   chinese: () => localeChinese(),
   policyPluginPath,
   secrets: () => secretCodec('credentials'),
+  fetchImpl: enterpriseFetch,
   openBrowser: (url) => {
     if (admission.kind === 'pending' && activeSignInAbort !== undefined) {
       admission = { kind: 'pending', interactive: true }
@@ -146,7 +179,6 @@ const enterprise = createEnterpriseController({
   focusApp: () => {
     if (process.platform === 'darwin' && !backgroundTestWindows) app.focus({ steal: true })
     if (mainWindow !== null && !mainWindow.isDestroyed()) {
-      if (!backgroundTestWindows && mainWindow.isMinimized()) mainWindow.restore()
       showDesktopWindow(mainWindow, true)
     }
   },
@@ -210,6 +242,9 @@ const agentRuntime = createAgentRuntimeController({
     enterprise.reportAgentRuntimeChange()
     broadcastStatusToWindow()
   },
+  onProgressChanged: () => {
+    broadcastStatusToWindow({ skipMenus: true })
+  },
   onRuntimeActivated: () => {
     if (!usesConfiguredServer(loadSettings()) && webUi?.pid() !== undefined) {
       applySmartLocalRuntimeChange()
@@ -262,13 +297,7 @@ function secretCodec(purpose: 'credentials' | 'runtime'): SecretCodec | Promise<
 }
 
 function activeDialogParent(): BrowserWindow | null {
-  if (settingsWindow !== null && !settingsWindow.isDestroyed() && (settingsWindow.isVisible() || backgroundTestWindows)) {
-    return settingsWindow
-  }
-  if (mainWindow !== null && !mainWindow.isDestroyed() && (mainWindow.isVisible() || backgroundTestWindows)) {
-    return mainWindow
-  }
-  return null
+  return visibleDialogParent(settingsWindow) ?? visibleDialogParent(mainWindow)
 }
 
 async function authorizeMacKeychain(purpose: 'credentials' | 'runtime'): Promise<SecretCodec> {
@@ -1154,8 +1183,8 @@ const macFolderAccess = createMacFolderAccessController({
       defaultId: 0,
       cancelId: 1,
     }
-    const owner = mainWindow
-    return owner === null || owner.isDestroyed()
+    const owner = visibleDialogParent(mainWindow)
+    return owner === null
       ? dialog.showMessageBox(options)
       : dialog.showMessageBox(owner, options)
   },
@@ -1182,9 +1211,11 @@ function resetSettingsIntegrationStatus(): void {
   }
 }
 
-function broadcastStatusToWindow(): void {
-  refreshTrayMenu()
-  if (process.platform === 'linux' || process.platform === 'darwin') installMenu()
+function broadcastStatusToWindow(opts?: { skipMenus?: boolean }): void {
+  if (opts?.skipMenus !== true) {
+    refreshTrayMenu()
+    if (process.platform === 'linux' || process.platform === 'darwin') installMenu()
+  }
   const window = mainWindow
   if (window === null || window.isDestroyed() || window.webContents.isDestroyed()) return
   const loadedUrl = window.webContents.getURL()
@@ -1352,6 +1383,7 @@ function createTray(): void {
   const icon = trayImage()
   if (icon.isEmpty()) return
   tray = new Tray(icon)
+  lastTrayMenuSignature = ''
   tray.setToolTip('DSH Desktop Pro')
   // Windows emits this too, and used to have nobody listening: a left-click on
   // the notification-area icon did nothing at all, and the window could only be
@@ -1626,16 +1658,22 @@ function schedulePluginCompatibilityFallback(code: number | null, signal: NodeJS
 
 
 
+let lastTrayMenuSignature = ''
+
 function refreshTrayMenu(): void {
   refreshDockMenu()
-  if (tray === null) return
+  if (tray === null || tray.isDestroyed()) return
   const state = desktopUpdater?.getState()
   const baseName = effectiveProductName()
   const tip = state?.phase === 'available' && state.info !== null && !state.dismissed
     ? baseName + ' · v' + state.info.availableVersion
     : baseName
+  const template = trayMenuTemplate()
+  const signature = trayMenuSignature(tip, template)
+  if (signature === lastTrayMenuSignature) return
+  lastTrayMenuSignature = signature
   tray.setToolTip(tip)
-  const menu = Menu.buildFromTemplate(trayMenuTemplate())
+  const menu = Menu.buildFromTemplate(template)
   if (process.platform === 'darwin') return
   tray.setContextMenu(menu)
 }
@@ -1787,12 +1825,20 @@ function permissionGranted(contents: Electron.WebContents | null, permission: st
 /** False until startup has created its window; see the `second-instance` handler. */
 let startupWindowOpened = false
 function showMainWindow(): void {
-  if (mainWindow === null) {
+  if (mainWindow === null || mainWindow.isDestroyed()) {
+    mainWindow = null
     launchWindow()
     return
   }
-  if (!backgroundTestWindows && mainWindow.isMinimized()) mainWindow.restore()
   showDesktopWindow(mainWindow, true)
+  if (backgroundTestWindows) return
+  for (const child of mainWindow.getChildWindows()) {
+    if (!child.isDestroyed() && child.isVisible()) showDesktopWindow(child, true)
+  }
+  if (haltedForMandatoryUpdate) {
+    const prompt = updateController.getUpdatePromptWindow()
+    if (prompt !== null && !prompt.isDestroyed()) showDesktopWindow(prompt, true)
+  }
 }
 function localeChinese(): boolean {
   return localeController.localeChinese()
@@ -1900,12 +1946,10 @@ function showClientNotice(copy: {
   const pageUrl = clientNoticePageUrl(copy)
   if (clientNoticeWindow !== null && !clientNoticeWindow.isDestroyed()) {
     void clientNoticeWindow.loadURL(pageUrl).catch(() => { clientNoticeWindow?.close() })
-    if (!backgroundTestWindows) clientNoticeWindow.focus()
+    showDesktopWindow(clientNoticeWindow, true)
     return
   }
-  const owner = settingsWindow !== null && !settingsWindow.isDestroyed()
-    ? settingsWindow
-    : (mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : null)
+  const owner = activeDialogParent()
   const notice = new BrowserWindow({
     width: 440,
     height: 320,
@@ -1937,7 +1981,7 @@ function showClientNotice(copy: {
         notice.setContentSize(width, Math.max(240, Math.min(420, height)))
       })
       .catch(() => {})
-      .finally(() => { if (!notice.isDestroyed()) showDesktopWindow(notice) })
+      .finally(() => { if (!notice.isDestroyed()) showDesktopWindow(notice, true) })
   }
   notice.webContents.on('did-finish-load', fitToContent)
   notice.on('closed', () => { if (clientNoticeWindow === notice) clientNoticeWindow = null })
@@ -2219,8 +2263,7 @@ function launchWindow(generation = connection.generation, force = false): void {
     updateLoadingStatus('组织要求升级客户端后才能继续使用…', 'Your organisation requires a client update before continuing…', 'busy')
     const prompt = updateController.getUpdatePromptWindow()
     if (prompt !== null && !prompt.isDestroyed()) {
-      prompt.show()
-      prompt.focus()
+      showDesktopWindow(prompt, true)
     }
     return
   }

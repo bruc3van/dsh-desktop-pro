@@ -21,10 +21,12 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { generateOrganizationKey, signDocument } from '@dsh-desktop-pro/protocol'
+import { pruneBeforeLicenseCollection, pruneRuntimeStage } from './lib/prune-agent-runtime.mjs'
 
 const work = mkdtempSync(join(tmpdir(), 'dsh-agent-runtime-check-'))
 const outMjs = join(work, 'agent-runtime.mjs')
 const zipOutMjs = join(work, 'agent-runtime-zip.mjs')
+const workerOutMjs = join(work, 'agent-runtime-worker.mjs')
 
 await build({
   entryPoints: ['src/main/agent-runtime.ts'],
@@ -39,6 +41,13 @@ await build({
   platform: 'node',
   format: 'esm',
   outfile: zipOutMjs,
+})
+await build({
+  entryPoints: ['src/main/agent-runtime-worker.ts'],
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  outfile: workerOutMjs,
 })
 
 const ar = await import(pathToFileURL(outMjs).href)
@@ -299,6 +308,39 @@ try {
     installed: undefined, installedCorrupted: false,
     localPython: { kind: 'none' }, autoImportDisabled: false,
   }).action, 'download', 'enterprise pinned package triggers download when local hashes differ')
+
+  assert.equal(ar.planRuntimeSync({
+    platform: testPlatform, mode: 'local-first', enterpriseActive: true,
+    pin, builtinZipExists: true, builtinZipSha256: 'a'.repeat(64),
+    installed: undefined, installedCorrupted: false,
+    localPython: { kind: 'found', version: '3.12.1', path: '/usr/local/bin/python3' },
+    autoImportDisabled: false,
+  }).action, 'none', 'enterprise default local-first skips auto-import when local Python >= 3.10 exists')
+
+  assert.equal(ar.planRuntimeSync({
+    platform: testPlatform, mode: 'local-first', enterpriseActive: true,
+    pin, builtinZipExists: true, builtinZipSha256: 'a'.repeat(64),
+    installed: undefined, installedCorrupted: false,
+    localPython: { kind: 'placeholder' },
+    autoImportDisabled: false,
+  }).action, 'import-builtin', 'enterprise default local-first auto-imports when only OS placeholder exists')
+
+  assert.equal(ar.planRuntimeSync({
+    platform: testPlatform, mode: 'local-first', enterpriseActive: true,
+    pin, builtinZipExists: false,
+    builtinUnpackedExists: true, builtinUnpackedVersion: '3.12.10-r2', builtinUnpackedZipSha256: 'a'.repeat(64),
+    installed: undefined, installedCorrupted: false,
+    localPython: { kind: 'none' },
+    autoImportDisabled: false,
+  }).action, 'activate-builtin-unpacked', 'enterprise default local-first activates preinstalled pack when no local Python exists')
+
+  assert.equal(ar.planRuntimeSync({
+    platform: testPlatform, mode: 'bundled', enterpriseActive: true,
+    pin, builtinZipExists: true, builtinZipSha256: 'a'.repeat(64),
+    installed: undefined, installedCorrupted: false,
+    localPython: { kind: 'found', version: '3.12.1', path: '/usr/local/bin/python3' },
+    autoImportDisabled: false,
+  }).action, 'import-builtin', 'explicit enterprise bundled mode still imports even when local Python exists')
   console.log('✓ target version selection and personal/enterprise sync plans verified')
 
   // 5. Security rejections on ZIP import & manifest validation
@@ -1505,6 +1547,403 @@ try {
       await new Promise(r => setTimeout(r, 50))
     }
     assert.ok(activatedCount >= 1, 'switching to bundled while initial import runs must invoke onRuntimeActivated')
+  }
+
+  // 11. Subprocess streaming extraction & integrity verification with nested dirs, stored/deflated small files, and >2MB large file
+  if (hostSupported) {
+    const bulkFiles = {}
+    for (let i = 0; i < 220; i++) {
+      const layer = `python/Lib/site-packages/pkg_${String(i % 8)}/sub_${String(i % 5)}`
+      if (i % 2 === 0) {
+        bulkFiles[`${layer}/mod_${String(i)}.py`] = Buffer.from(`# module ${String(i)}\n` + 'x = 12345\n'.repeat(24))
+      } else {
+        // 1-2 byte non-compressible payloads are stored with method 0
+        bulkFiles[`${layer}/tiny_${String(i)}.txt`] = Buffer.from(String.fromCharCode(65 + (i % 26)))
+      }
+    }
+    const largePayload = Buffer.alloc(2 * 1024 * 1024 + 65537, 0x5a)
+    for (let j = 0; j < largePayload.length; j += 4096) largePayload[j] = j & 0xff
+    bulkFiles['python/Lib/large_asset.bin'] = largePayload
+
+    const bulkZip = join(work, 'bulk-runtime.zip')
+    await buildSignedZip(bulkZip, { runtimeVersion: '3.12.16-r9', extraFiles: bulkFiles })
+
+    const bulkArchive = await zipMod.openZipArchive(bulkZip)
+    const sawStored = bulkArchive.entries.some(e => e.name.endsWith('.txt') && e.compressionMethod === 0)
+    const sawDeflated = bulkArchive.entries.some(e => e.name.endsWith('.py') && e.compressionMethod === 8)
+    await bulkArchive.close()
+    assert.ok(sawStored && sawDeflated, 'bulk zip must cover both stored and deflated entries')
+
+    const bulkHome = join(work, 'bulk-home')
+    const bulkProgress = []
+    const bulkRec = await ar.importRuntimeZip({
+      zipPath: bulkZip,
+      clientHome: bulkHome,
+      platform: testPlatform,
+      sourceKind: 'builtin',
+      publicKeys: rotatedKeys,
+      onProgressDetail: (detail) => { bulkProgress.push(detail) },
+    })
+    assert.equal(bulkRec.runtimeVersion, '3.12.16-r9')
+    assert.ok(bulkProgress.some(d => d.phase === 'extracting') && bulkProgress.at(-1)?.percent === 100)
+
+    const bulkVerDir = join(bulkHome, 'runtimes', 'agent', bulkRec.runtimeVersion)
+    assert.equal(readFileSync(join(bulkVerDir, 'python/Lib/large_asset.bin')).equals(largePayload), true)
+    assert.equal(readFileSync(join(bulkVerDir, 'python/Lib/site-packages/pkg_0/sub_0/mod_0.py')).toString('utf8').startsWith('# module 0\n'), true)
+    assert.equal(readFileSync(join(bulkVerDir, 'python/Lib/site-packages/pkg_1/sub_1/tiny_1.txt')).toString('utf8'), 'B')
+
+    const sampleStat = lstatSync(join(bulkVerDir, 'python/Lib/large_asset.bin'))
+    assert.equal(sampleStat.mode & 0o222, 0, 'extracted files must be read-only')
+    if (testPlatform !== 'win-x64') {
+      const execStat = lstatSync(join(bulkVerDir, 'python/bin/python3'))
+      assert.notEqual(execStat.mode & 0o100, 0, 'executable flag must be preserved on POSIX')
+    }
+
+    const bulkVerify = await ar.verifyInstalledRuntime({
+      versionDir: bulkVerDir,
+      record: bulkRec,
+      platform: testPlatform,
+      publicKeys: rotatedKeys,
+    })
+    assert.deepEqual(bulkVerify, { ok: true })
+
+    // Tamper stored entry bytes inside the ZIP and ensure subprocess rejects and cleans up stagingDir
+    const tamperedZip = join(work, 'bulk-tampered.zip')
+    const zipBytes = Buffer.from(readFileSync(bulkZip))
+    const markerOffset = zipBytes.indexOf(Buffer.from('tiny_1.txt'))
+    assert.ok(markerOffset > 0)
+    // Flip the 1-byte stored content right after the local header name for tiny_1.txt
+    const byteOffset = markerOffset + 'tiny_1.txt'.length
+    zipBytes[byteOffset] = zipBytes[byteOffset] ^ 0x01
+    writeFileSync(tamperedZip, zipBytes)
+
+    const tamperedHome = join(work, 'bulk-tampered-home')
+    await assert.rejects(() => ar.importRuntimeZip({
+      zipPath: tamperedZip,
+      clientHome: tamperedHome,
+      platform: testPlatform,
+      sourceKind: 'builtin',
+      publicKeys: rotatedKeys,
+    }), /CRC|size|integrity|mismatch/)
+    const leftoverStaging = readdirSync(join(tamperedHome, 'runtimes', 'agent')).filter(n => n.startsWith('.staging-'))
+    assert.equal(leftoverStaging.length, 0, 'failed subprocess extraction must clean up staging directory')
+
+    // Mid-stream subprocess crash after emitting progress must reject and still clean up read-only staging files
+    const crashWorker = join(work, 'crash-worker.mjs')
+    writeFileSync(crashWorker, `
+      import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
+      import { dirname } from 'node:path'
+      const chunks = []
+      for await (const c of process.stdin) chunks.push(c)
+      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      const firstDest = payload.entries[0][5]
+      mkdirSync(dirname(firstDest), { recursive: true })
+      writeFileSync(firstDest, 'partial-data')
+      if (process.platform !== 'win32') chmodSync(firstDest, 0o444)
+      process.stdout.write(JSON.stringify({ type: 'progress', percent: 20 }) + '\\n')
+      process.exit(42)
+    `)
+    const crashHome = join(work, 'bulk-crash-home')
+    await assert.rejects(() => ar.importRuntimeZip({
+      zipPath: bulkZip,
+      clientHome: crashHome,
+      platform: testPlatform,
+      sourceKind: 'builtin',
+      publicKeys: rotatedKeys,
+      workerPath: crashWorker,
+    }), /extraction subprocess failed \(code=42\)/)
+    const crashLeftover = readdirSync(join(crashHome, 'runtimes', 'agent')).filter(n => n.startsWith('.staging-'))
+    assert.equal(crashLeftover.length, 0, 'mid-stream subprocess crash must clean up staging directory')
+    console.log('✓ subprocess streaming extraction, read-only permissions, tree verify, tamper & crash cleanup verified')
+  }
+
+  // 12. P1 build-time pruning of redundant files while keeping runtime essentials and licenses
+  {
+    const pruneStage = join(work, 'prune-stage')
+    const sitePackages = testPlatform === 'win-x64'
+      ? join(pruneStage, 'python', 'Lib', 'site-packages')
+      : join(pruneStage, 'python', 'lib', 'python3.12', 'site-packages')
+    const writeStageFile = (rel, content = 'x') => {
+      const full = join(pruneStage, rel)
+      mkdirSync(join(full, '..'), { recursive: true })
+      writeFileSync(full, content)
+    }
+    const spRel = testPlatform === 'win-x64' ? 'python/Lib/site-packages' : 'python/lib/python3.12/site-packages'
+    const stdRel = testPlatform === 'win-x64' ? 'python/Lib' : 'python/lib/python3.12'
+    writeStageFile(`${spRel}/pip/__init__.py`)
+    writeStageFile(`${spRel}/pip-24.0.dist-info/METADATA`)
+    writeStageFile(`${stdRel}/ensurepip/__init__.py`)
+    writeStageFile('node_modules/@types/node/index.d.ts')
+    writeStageFile('node_modules/undici-types/index.d.ts')
+    await pruneBeforeLicenseCollection(pruneStage, { platform: testPlatform, sitePackages })
+    assert.equal(existsSync(join(pruneStage, `${spRel}/pip`)), false)
+    assert.equal(existsSync(join(pruneStage, `${spRel}/pip-24.0.dist-info`)), false)
+    assert.equal(existsSync(join(pruneStage, `${stdRel}/ensurepip`)), false)
+    assert.equal(existsSync(join(pruneStage, 'node_modules/@types')), false)
+    assert.equal(existsSync(join(pruneStage, 'node_modules/undici-types')), false)
+
+    writeStageFile(`${spRel}/pandas/__init__.py`, 'ok')
+    writeStageFile(`${spRel}/pandas/__pycache__/__init__.cpython-312.pyc`, 'pyc')
+    writeStageFile(`${spRel}/pandas/tests/test_frame.py`, 'test')
+    writeStageFile(`${spRel}/pandas/testing.py`, 'keep')
+    writeStageFile(`${spRel}/numpy/testing/_private/utils.py`, 'keep')
+    writeStageFile(`${spRel}/numpy/tests/test_core.py`, 'test')
+    writeStageFile(`${spRel}/numpy/core.pyi`, 'stub')
+    writeStageFile(`${stdRel}/test/test_os.py`, 'test')
+    writeStageFile(`${stdRel}/idlelib/idle.py`, 'gui')
+    writeStageFile(`${stdRel}/tkinter/__init__.py`, 'gui')
+    writeStageFile('python/include/python3.12/Python.h', 'header')
+    writeStageFile('python/lib/tcl8.6/init.tcl', 'tcl')
+    writeStageFile('python/lib/tk8.6/tk.tcl', 'tk')
+    writeStageFile('node_modules/pdf-lib/cjs/index.js', 'cjs')
+    writeStageFile('node_modules/pdf-lib/cjs/index.d.ts', 'dts')
+    writeStageFile('node_modules/pdf-lib/cjs/index.js.map', 'map')
+    writeStageFile('node_modules/pdf-lib/es/index.js', 'es')
+    writeStageFile('node_modules/pdf-lib/ts3.4/cjs/index.d.ts', 'ts34')
+    writeStageFile('node_modules/pdf-lib/src/index.ts', 'src')
+    writeStageFile('node_modules/pdf-lib/dist/pdf-lib.js', 'dist')
+    writeStageFile('node_modules/tslib/test/index.js', 'test')
+    writeStageFile('LICENSES/python/pandas/LICENSE', 'BSD')
+
+    const pruneRes = await pruneRuntimeStage(pruneStage, { platform: testPlatform })
+    assert.ok(pruneRes.removedFiles >= 14, `expected >= 14 pruned files, got ${String(pruneRes.removedFiles)}`)
+    assert.equal(existsSync(join(pruneStage, `${spRel}/pandas/__pycache__`)), false)
+    assert.equal(existsSync(join(pruneStage, `${spRel}/pandas/tests`)), false)
+    assert.equal(existsSync(join(pruneStage, `${spRel}/numpy/tests`)), false)
+    assert.equal(existsSync(join(pruneStage, `${spRel}/numpy/core.pyi`)), false)
+    assert.equal(existsSync(join(pruneStage, `${stdRel}/test`)), false)
+    assert.equal(existsSync(join(pruneStage, `${stdRel}/idlelib`)), false)
+    assert.equal(existsSync(join(pruneStage, `${stdRel}/tkinter`)), false)
+    assert.equal(existsSync(join(pruneStage, 'python/include')), false)
+    assert.equal(existsSync(join(pruneStage, 'python/lib/tcl8.6')), false)
+    assert.equal(existsSync(join(pruneStage, 'node_modules/pdf-lib/cjs/index.d.ts')), false)
+    assert.equal(existsSync(join(pruneStage, 'node_modules/pdf-lib/cjs/index.js.map')), false)
+    assert.equal(existsSync(join(pruneStage, 'node_modules/pdf-lib/es')), false)
+    assert.equal(existsSync(join(pruneStage, 'node_modules/pdf-lib/ts3.4')), false)
+    assert.equal(existsSync(join(pruneStage, 'node_modules/pdf-lib/src')), false)
+    assert.equal(existsSync(join(pruneStage, 'node_modules/pdf-lib/dist')), false)
+    assert.equal(existsSync(join(pruneStage, 'node_modules/tslib/test')), false)
+
+    assert.equal(existsSync(join(pruneStage, `${spRel}/pandas/__init__.py`)), true)
+    assert.equal(existsSync(join(pruneStage, `${spRel}/pandas/testing.py`)), true)
+    assert.equal(existsSync(join(pruneStage, `${spRel}/numpy/testing/_private/utils.py`)), true)
+    assert.equal(existsSync(join(pruneStage, 'node_modules/pdf-lib/cjs/index.js')), true)
+    assert.equal(existsSync(join(pruneStage, 'LICENSES/python/pandas/LICENSE')), true)
+    console.log('✓ P1 runtime pruning removes redundant files and keeps runtime essentials & licenses')
+  }
+
+  // 13. P2 preinstalled unpacked runtime zero-copy activation, verification, tamper handling, upgrade, remove(), and org pin
+  if (hostSupported) {
+    const { symlinkSync } = await import('node:fs')
+    const writeUnpackedRuntimeDir = (targetDir, ver, payloadSuffix = 'v1') => {
+      rmSync(targetDir, { recursive: true, force: true })
+      const pyBinPath = testPlatform === 'win-x64' ? 'python/python.exe' : 'python/bin/python3'
+      const files = {
+        [pyBinPath]: Buffer.from(`#!/bin/sh\necho ${payloadSuffix}\n`),
+        'node_modules/docx/index.js': Buffer.from(`module.exports = { ver: "${payloadSuffix}" };\n`),
+        'LICENSES/CPython.txt': Buffer.from('PSF License\n'),
+      }
+      const symlinks = testPlatform === 'mac-arm64' ? [{ path: 'python/bin/python', target: 'python3' }] : []
+      const entries = []
+      for (const [rel, data] of Object.entries(files)) {
+        const dest = join(targetDir, rel)
+        mkdirSync(join(dest, '..'), { recursive: true })
+        writeFileSync(dest, data)
+        const executable = testPlatform !== 'win-x64' && rel === pyBinPath
+        if (executable) chmodSync(dest, 0o755)
+        entries.push({ path: rel, kind: 'file', executable, size: data.length, sha256: createHash('sha256').update(data).digest('hex') })
+      }
+      for (const sym of symlinks) {
+        const dest = join(targetDir, sym.path)
+        mkdirSync(join(dest, '..'), { recursive: true })
+        symlinkSync(sym.target, dest)
+        const buf = Buffer.from(sym.target, 'utf8')
+        entries.push({ path: sym.path, kind: 'symlink', size: buf.length, sha256: createHash('sha256').update(buf).digest('hex'), target: sym.target })
+      }
+      const manifest = {
+        schema: ar.AGENT_RUNTIME_MANIFEST_SCHEMA,
+        version: ar.AGENT_RUNTIME_MANIFEST_VERSION,
+        runtimeVersion: ver,
+        platform: testPlatform,
+        pythonVersion: '3.12.16',
+        abi: testPlatform === 'win-x64' ? 'cp312-win_amd64' : 'cp312-macosx_arm64',
+        builtAt: '2026-12-12T00:00:00Z',
+        pythonPackages: { openpyxl: '3.1.5' },
+        nodePackages: { docx: '9.16.2' },
+        entries,
+      }
+      writeFileSync(join(targetDir, 'runtime.json'), JSON.stringify(signDocument(manifest, key1.privateKeyPem), null, 2))
+    }
+
+    const p2AppDir = join(work, 'p2-app')
+    const p2Resources = join(work, 'p2-resources')
+    const p2ResRuntime = join(p2Resources, 'agent-runtime')
+    const p2ClientHome = join(work, 'p2-client-home')
+    const pinnedZipHash = 'e'.repeat(64)
+    mkdirSync(join(p2AppDir, 'runtime-packs', 'agent'), { recursive: true })
+    writeFileSync(join(p2AppDir, 'runtime-packs', 'agent', 'pin.json'), JSON.stringify({
+      schema: 'dsh-desktop-pro/agent-runtime-pin',
+      version: 1,
+      runtimeVersion: '3.12.16-r1',
+      minAllowedVersion: '3.12.16-r1',
+      releaseTag: 'agent-runtime-v3.12.16-r1',
+      packages: {
+        [testPlatform]: {
+          fileName: `dsh-agent-runtime-3.12.16-r1-${testPlatform}.zip`,
+          sha256: pinnedZipHash,
+          pythonInterpreter: { version: '3.12.16', url: 'https://example.invalid', sha256: 'f'.repeat(64) },
+        },
+      },
+    }))
+    writeUnpackedRuntimeDir(join(p2ResRuntime, '3.12.16-r1'), '3.12.16-r1', 'r1')
+
+    let p2Source = 'auto'
+    let p2AutoDisabled = false
+    let p2OrgSha
+    let p2EntActive = true
+    const makeP2Ctrl = () => ar.createAgentRuntimeController({
+      appDir: p2AppDir,
+      clientHome: () => p2ClientHome,
+      resourcesPath: p2Resources,
+      isPackaged: true,
+      managedDir: () => join(work, 'p2-managed-none'),
+      enterpriseActive: () => p2EntActive,
+      enterprisePythonMode: () => 'bundled',
+      enterpriseRuntimePolicy: () => (p2OrgSha !== undefined ? { python: 'bundled', packages: { [testPlatform]: { sha256: p2OrgSha } } } : { python: 'bundled' }),
+      personalPythonSource: () => p2Source,
+      setPersonalPythonSource: (s) => { p2Source = s },
+      autoImportDisabled: () => p2AutoDisabled,
+      setAutoImportDisabled: (d) => { p2AutoDisabled = d },
+      chinese: () => true,
+      publicKeys: rotatedKeys,
+      log: () => {},
+    })
+
+    const waitUntil = async (fn, msg) => {
+      for (let i = 0; i < 120; i++) {
+        if (fn()) return
+        await new Promise(r => setTimeout(r, 50))
+      }
+      throw new Error('Timed out waiting for: ' + msg)
+    }
+
+    // 13a. Zero-copy activation + org-pinned hash matching pin.json
+    p2OrgSha = pinnedZipHash
+    const ctrl1 = makeP2Ctrl()
+    ctrl1.startBackgroundMaintenance()
+    await waitUntil(() => ctrl1.getDiagnostics(true).python.kind === 'bundled' && ctrl1.getDiagnostics(true).integrity === 'ok', 'p2 zero-copy activation')
+    const installedP2 = JSON.parse(readFileSync(join(p2ClientHome, 'runtimes', 'agent', 'installed.json'), 'utf8'))
+    assert.equal(installedP2.sourceKind, 'builtin-unpacked')
+    assert.equal(installedP2.zipSha256, pinnedZipHash)
+    assert.equal(existsSync(join(p2ClientHome, 'runtimes', 'agent', '3.12.16-r1')), false, 'zero-copy must not copy version dir into clientHome')
+    assert.equal(realpathSync(join(p2ClientHome, 'runtimes', 'agent', 'current')), realpathSync(join(p2ResRuntime, '3.12.16-r1')))
+    assert.ok(ctrl1.formatEnvironmentInfo().includes('preinstalled (app install dir)'))
+
+    // 13b. Restart reuse & verification
+    const ctrl2 = makeP2Ctrl()
+    ctrl2.startBackgroundMaintenance()
+    await waitUntil(() => ctrl2.getDiagnostics(true).integrity === 'ok' && ctrl2.getDiagnostics(true).python.kind === 'bundled', 'p2 restart verification')
+
+    // 13c. Enterprise pinning a different hash skips preinstalled dir and reports missing source error
+    p2OrgSha = 'd'.repeat(64)
+    const ctrlDiffPin = makeP2Ctrl()
+    ctrlDiffPin.startBackgroundMaintenance()
+    await waitUntil(() => (ctrlDiffPin.getDiagnostics(true).lastError ?? '').includes('no download URL'), 'p2 different org hash skips preinstalled')
+
+    // 13d. Upgrade transition: old r1 directory replaced by r2 in resources -> no corrupted alert, switches cleanly
+    p2OrgSha = undefined
+    rmSync(join(p2ResRuntime, '3.12.16-r1'), { recursive: true, force: true })
+    writeUnpackedRuntimeDir(join(p2ResRuntime, '3.12.16-r2'), '3.12.16-r2', 'r2')
+    const ctrlUpgrade = makeP2Ctrl()
+    ctrlUpgrade.startBackgroundMaintenance()
+    await waitUntil(() => ctrlUpgrade.getDiagnostics(true).installedVersion === '3.12.16-r2' && ctrlUpgrade.getDiagnostics(true).integrity === 'ok', 'p2 upgrade transition to r2')
+    assert.equal(realpathSync(join(p2ClientHome, 'runtimes', 'agent', 'current')), realpathSync(join(p2ResRuntime, '3.12.16-r2')))
+
+    // 13e. Same-size, same-mtime tamper of preinstalled file on restart marks corrupted, removes current, and does not loop
+    const tamperedPreFile = join(p2ResRuntime, '3.12.16-r2', 'LICENSES', 'CPython.txt')
+    const preStat = lstatSync(tamperedPreFile)
+    const origLicense = readFileSync(tamperedPreFile, 'utf8')
+    const sameSizeTamper = 'X' + origLicense.slice(1)
+    assert.equal(sameSizeTamper.length, origLicense.length)
+    writeFileSync(tamperedPreFile, sameSizeTamper)
+    utimesSync(tamperedPreFile, preStat.atime, preStat.mtime)
+    const ctrlTamper = makeP2Ctrl()
+    ctrlTamper.startBackgroundMaintenance()
+    await waitUntil(() => ctrlTamper.getDiagnostics(true).integrity === 'corrupted', 'p2 tamper detection')
+    assert.equal(existsSync(join(p2ClientHome, 'runtimes', 'agent', 'current')), false)
+    assert.equal(ctrlTamper.getDiagnostics(true).python.kind, 'missing')
+    const repairRes = await ctrlTamper.repair()
+    assert.equal(repairRes.ok, false)
+    assert.ok((repairRes.error ?? '').includes('损坏') || (repairRes.error ?? '').includes('corrupted'))
+
+    // 13e-2. Unpinned builtin-unpacked runtime omits zipSha256, keeps manifestSha256, and never false-matches org pin
+    const unpinnedResources = join(work, 'p2-unpinned-resources')
+    const unpinnedResRuntime = join(unpinnedResources, 'agent-runtime')
+    const unpinnedDir = join(unpinnedResRuntime, '3.12.16-r3')
+    writeUnpackedRuntimeDir(unpinnedDir, '3.12.16-r3', 'r3')
+    const unpinnedCandidate = ar.findBuiltinUnpackedRuntime({
+      searchDirs: [unpinnedResRuntime],
+      platform: testPlatform,
+      publicKeys: rotatedKeys,
+    })
+    assert.ok(unpinnedCandidate !== undefined)
+    assert.equal(unpinnedCandidate.zipSha256, undefined, 'unpinned unpacked runtime must not fabricate zipSha256 from manifestSha256')
+    assert.match(unpinnedCandidate.manifestSha256, /^[0-9a-f]{64}$/)
+    assert.equal(ar.planRuntimeSync({
+      platform: testPlatform,
+      mode: 'bundled',
+      enterpriseActive: true,
+      policy: { python: 'bundled', packages: { [testPlatform]: { sha256: unpinnedCandidate.manifestSha256, url: 'http://intranet.local/r.zip' } } },
+      builtinZipExists: false,
+      builtinUnpackedExists: true,
+      builtinUnpackedVersion: unpinnedCandidate.manifest.runtimeVersion,
+      builtinUnpackedZipSha256: unpinnedCandidate.zipSha256,
+      installed: undefined,
+      installedCorrupted: false,
+      localPython: { kind: 'none' },
+      autoImportDisabled: false,
+    }).action, 'download', 'org pin hash must never match manifestSha256 of an unpinned unpacked runtime')
+
+    const unpinnedClientHome = join(work, 'p2-unpinned-home')
+    const makeUnpinnedCtrl = () => ar.createAgentRuntimeController({
+      appDir: join(work, 'p2-no-pin-app'),
+      clientHome: () => unpinnedClientHome,
+      resourcesPath: unpinnedResources,
+      isPackaged: true,
+      managedDir: () => join(work, 'p2-managed-none'),
+      enterpriseActive: () => true,
+      enterprisePythonMode: () => 'bundled',
+      enterpriseRuntimePolicy: () => ({ python: 'bundled' }),
+      personalPythonSource: () => 'auto',
+      setPersonalPythonSource: () => {},
+      autoImportDisabled: () => false,
+      setAutoImportDisabled: () => {},
+      chinese: () => true,
+      publicKeys: rotatedKeys,
+      log: () => {},
+    })
+    const unpinnedCtrl1 = makeUnpinnedCtrl()
+    unpinnedCtrl1.startBackgroundMaintenance()
+    await waitUntil(() => unpinnedCtrl1.getDiagnostics(true).integrity === 'ok' && unpinnedCtrl1.getDiagnostics(true).installedVersion === '3.12.16-r3', 'unpinned p2 activation')
+    const unpinnedRecord = JSON.parse(readFileSync(join(unpinnedClientHome, 'runtimes', 'agent', 'installed.json'), 'utf8'))
+    assert.equal(unpinnedRecord.zipSha256, undefined, 'installed.json must omit zipSha256 when unpinned')
+    assert.equal(unpinnedRecord.manifestSha256, unpinnedCandidate.manifestSha256)
+    const unpinnedCtrl2 = makeUnpinnedCtrl()
+    unpinnedCtrl2.startBackgroundMaintenance()
+    await waitUntil(() => unpinnedCtrl2.getDiagnostics(true).integrity === 'ok' && unpinnedCtrl2.getDiagnostics(true).python.kind === 'bundled', 'unpinned p2 restart check')
+
+    // 13f. Personal remove() only unlinks current & clientHome state without deleting preinstalled directory
+    writeUnpackedRuntimeDir(join(p2ResRuntime, '3.12.16-r2'), '3.12.16-r2', 'r2')
+    p2EntActive = false
+    const ctrlPersonal = makeP2Ctrl()
+    const instRes = await ctrlPersonal.installBuiltin()
+    assert.equal(instRes.ok, true)
+    assert.equal(ctrlPersonal.getDiagnostics(true).python.kind, 'bundled')
+    const remRes = await ctrlPersonal.remove()
+    assert.equal(remRes.ok, true)
+    assert.equal(existsSync(join(p2ClientHome, 'runtimes', 'agent')), false)
+    assert.equal(existsSync(join(p2ResRuntime, '3.12.16-r2', 'LICENSES', 'CPython.txt')), true, 'remove() must never delete preinstalled app dir')
+    console.log('✓ P2 preinstalled unpacked runtime zero-copy activation, verification, tamper handling, upgrade, remove(), and org pin verified')
   }
 
   console.log('✓ blind-review security and edge-case regressions verified')

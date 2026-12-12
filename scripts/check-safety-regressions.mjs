@@ -399,6 +399,20 @@ try {
   assert.ok(output.includes('PIPE_FIXTURE_EXIT'))
   assert.equal(lock.readRuntimeLock(pipeHome), undefined)
   console.log('✓ real child pipes redact split stderr at EOF, bound oversized stdout and clear the exited runtime record')
+  const { trayMenuSignature } = load('native-menus')
+  const baseTemplate = [
+    { id: 'item-1', label: 'Action', enabled: true, visible: true, type: 'checkbox', checked: false, sublabel: 'Ready', role: 'copy', submenu: [{ id: 'sub-1', label: 'Sub', enabled: true, checked: false }] },
+  ]
+  const baseSig = trayMenuSignature('Tip', baseTemplate)
+  assert.equal(trayMenuSignature('Tip', JSON.parse(JSON.stringify(baseTemplate))), baseSig)
+  assert.notEqual(trayMenuSignature('Tip', [{ ...baseTemplate[0], enabled: false }]), baseSig)
+  assert.notEqual(trayMenuSignature('Tip', [{ ...baseTemplate[0], checked: true }]), baseSig)
+  assert.notEqual(trayMenuSignature('Tip', [{ ...baseTemplate[0], visible: false }]), baseSig)
+  assert.notEqual(trayMenuSignature('Tip', [{ ...baseTemplate[0], sublabel: 'Busy' }]), baseSig)
+  assert.notEqual(trayMenuSignature('Tip', [{ ...baseTemplate[0], role: 'paste' }]), baseSig)
+  assert.notEqual(trayMenuSignature('Tip', [{ ...baseTemplate[0], submenu: [{ id: 'sub-1', label: 'Sub Changed', enabled: true, checked: false }] }]), baseSig)
+  assert.notEqual(trayMenuSignature('Tip', [{ ...baseTemplate[0], submenu: [{ id: 'sub-1', label: 'Sub', enabled: false, checked: false }] }]), baseSig)
+  console.log('✓ trayMenuSignature tracks enabled, checked, visible, sublabel, role, and nested submenu items')
 } finally {
   fs.rmSync(work, { recursive: true, force: true })
 }

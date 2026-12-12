@@ -75,6 +75,8 @@ export interface EnterpriseOptions {
   activityIntervalMs?: number
   /** Notifies the host shell when organisation status, policy, or branding changes. */
   onStatusChanged?: () => void
+  /** Override HTTP transport for organisation API calls (e.g. Electron net.fetch). */
+  fetchImpl?: typeof fetch
   log(line: string): void
 }
 
@@ -329,6 +331,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       openBrowser: options.openBrowser,
       clientVersion: options.clientVersion,
       chinese: options.chinese,
+      fetchImpl: options.fetchImpl,
       callbackPage: callbackPage(),
     })
     return session
@@ -1028,7 +1031,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     let organization: { id: string; name: string }
     let discoveredFingerprint: string | undefined
     try {
-      const discovered = await discoverServer(server, fetch, options.chinese)
+      const discovered = await discoverServer(server, options.fetchImpl ?? fetch, options.chinese)
       organization = discovered.organization
       discoveredFingerprint = discovered.keyFingerprint
     } catch (error) {
@@ -1057,6 +1060,7 @@ export function createEnterpriseController(options: EnterpriseOptions) {
       openBrowser: options.openBrowser,
       clientVersion: options.clientVersion,
       chinese: options.chinese,
+      fetchImpl: options.fetchImpl,
       callbackPage: callbackPage(),
     })
     try {
@@ -1099,10 +1103,10 @@ export function createEnterpriseController(options: EnterpriseOptions) {
     return source.kind === 'file' ? source.state.agentRuntime : undefined
   }
 
-  /** Enterprise mode defaults to forced built-in Python; personal mode defaults to local-first. */
+  /** Both enterprise and personal modes default to auto (local-first). */
   function pythonMode(): 'bundled' | 'local-first' {
     if (!active()) return 'local-first'
-    return agentRuntimePolicy()?.python ?? 'bundled'
+    return agentRuntimePolicy()?.python ?? 'local-first'
   }
 
   /** The organisation's name when this machine lets the person opt out to personal mode. */

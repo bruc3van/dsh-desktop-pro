@@ -47,6 +47,9 @@ extraResources:
   # Loaded by DSH from a managed profile's patch layer (organisation tool policy).
   - from: .build/policy-plugin.mjs
     to: policy-plugin.mjs
+  # Subprocess worker for Agent runtime ZIP extraction and tree integrity checks.
+  - from: .build/agent-runtime-worker.mjs
+    to: agent-runtime-worker.mjs
   # Built-in DSH Workbench UI plugin injected via --patch overlay without touching user profiles.
   - from: .build/workbench-plugin
     to: workbench-plugin
@@ -177,12 +180,12 @@ win:
   icon: resources/icon-win.png
   target:
     - nsis
-  # Offline Agent runtime pack zip (populated on win-x64 builds when pinned).
+  # Offline Agent runtime pack (pre-unpacked version tree on win-x64 builds when pinned).
   extraResources:
     - from: .agent-runtime/win-x64
       to: agent-runtime
       filter:
-        - "*.zip"
+        - "**/*"
 
 # The Windows installer extracts the app beside the install directory
 # ($INSTDIR.new-<GUID>, with the bundled 7za.exe) and swaps it in by rename,

@@ -287,7 +287,7 @@ export function describeAgentRuntime(a: AgentRuntimeDiagnosticsView, chinese: bo
     sourceNote = (chinese ? '由组织管理：当前策略为 ' : 'Managed by your organisation: ')
       + (a.mode === 'bundled'
         ? (chinese ? '强制使用内置运行时' : 'Built-in runtime enforced')
-        : (chinese ? '优先使用本机 Python' : 'Local Python first'))
+        : (chinese ? '自动（本机优先，缺少时使用内置运行时）' : 'Auto (local Python first, falls back to built-in)'))
   } else if (!a.supportedPlatform) {
     sourceNote = chinese
       ? '本平台暂不提供内置运行时，使用本机 Python 3.10+'
@@ -340,8 +340,8 @@ export function describeAgentRuntime(a: AgentRuntimeDiagnosticsView, chinese: bo
     heroTone = 'warn'
     heroTitle = chinese ? '正在初始化离线 Python 与办公库…' : 'Setting up offline Python & office libraries…'
     heroSummary = chinese
-      ? '首次解压校验在后台静默进行（约 10–30 秒），期间可正常浏览或聊天，完成后无需重启即可生效。'
-      : 'First-time extraction runs quietly in the background (~10–30s). It activates automatically with no restart needed.'
+      ? '首次解压校验在后台静默进行，耗时取决于磁盘性能与安全软件扫描，期间可正常浏览或聊天，完成后无需重启即可生效。'
+      : 'First-time extraction runs quietly in the background (duration depends on disk speed and antivirus scanning). You can browse or chat normally; it activates automatically with no restart needed.'
   } else if (py.kind === 'bundled') {
     heroTone = 'ok'
     heroTitle = chinese ? '环境已就绪，可直接运行 Python 与办公文档任务' : 'Ready for Python scripts and office documents'

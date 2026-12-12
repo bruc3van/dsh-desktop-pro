@@ -363,7 +363,7 @@ try {
   assert.ok(installingFooterJson.includes('dsh_wb_toastStack') && installingFooterJson.includes('dsh_wb_toastProgress') && installingFooterJson.includes('dsh_wb_toastClose'), 'transient runtime progress notifications must render as dismissible floating toast cards')
   assert.ok(installingFooterJson.includes('42%') && installingFooterJson.includes('1200 / 3000') && installingFooterJson.includes('~9s left'), 'toast must surface phase progress, file counts, and ETA')
 
-  // Persistent enterprise conditions (sync problem, quota exhausted, offline) must stay visible without a close button until the condition clears.
+  // Enterprise condition toasts (sync problem, quota exhausted, offline) must be dismissible and avoid misleading cross icons on the left.
   statusListener({
     ...enterpriseStatus,
     enterprise: {
@@ -373,7 +373,8 @@ try {
   })
   const entProblemToastJson = JSON.stringify(renderDeep(footerReg.component({ ...footerProps, useWorkbench: useFooterWorkbench, t: (k) => k })))
   assert.ok(entProblemToastJson.includes('dsh_wb_toast is-err') && entProblemToastJson.includes('wb.footer.problemTitle'), 'enterprise sync errors must use the top-right floating toast style')
-  assert.ok(!entProblemToastJson.includes('dsh_wb_toastClose'), 'persistent enterprise sync error toast must not offer a session-hiding close button')
+  assert.ok(entProblemToastJson.includes('dsh_wb_toastClose'), 'enterprise sync error toast must offer an explicit close button')
+  assert.ok(!entProblemToastJson.includes('M7.5 7.5l5 5M12.5 7.5l-5 5') && entProblemToastJson.includes('M10 3.2L17.4 16'), 'error toast glyph must use a warning triangle instead of a misleading close cross')
 
   statusListener({
     ...enterpriseStatus,
@@ -384,13 +385,13 @@ try {
     },
   })
   const entOfflineToastJson = JSON.stringify(renderDeep(footerReg.component({ ...footerProps, useWorkbench: useFooterWorkbench, t: (k) => k })))
-  assert.ok(entOfflineToastJson.includes('wb.footer.offlineTitle') && !entOfflineToastJson.includes('dsh_wb_toastClose'), 'persistent enterprise offline toast must not offer a close button')
+  assert.ok(entOfflineToastJson.includes('wb.footer.offlineTitle') && entOfflineToastJson.includes('dsh_wb_toastClose'), 'enterprise offline toast must offer a close button')
 
   footerProps.hooks.workbench.patch({
     quotas: [{ id: 'q1', targetType: 'llm', targetId: null, scopeType: 'user', period: 'day', metric: 'cost', amount: 100, used: 100, resetAt: null, spent: true, action: 'block', fallbackModel: null }],
   })
   const entQuotaToastJson = JSON.stringify(renderDeep(footerReg.component({ ...footerProps, useWorkbench: useFooterWorkbench, t: (k) => k })))
-  assert.ok(entQuotaToastJson.includes('wb.footer.quotaExhaustedTitle') && !entQuotaToastJson.includes('dsh_wb_toastClose'), 'persistent quota-exhausted toast must not offer a close button')
+  assert.ok(entQuotaToastJson.includes('wb.footer.quotaExhaustedTitle') && entQuotaToastJson.includes('dsh_wb_toastClose'), 'quota-exhausted toast must offer a close button')
   footerProps.hooks.workbench.patch({ quotas: [] })
 
   // Verify standalone settings script serializes formatAgentRuntimeError & describeAgentRuntime cleanly with valid syntax.

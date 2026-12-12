@@ -65,6 +65,28 @@ function maintenanceMenuItems(chinese: boolean, state: UpdateState | undefined, 
   ]
 }
 
+function serializeMenuItem(item: Electron.MenuItemConstructorOptions): unknown {
+  return [
+    item.type ?? 'normal',
+    item.id ?? '',
+    item.label ?? '',
+    item.sublabel ?? '',
+    item.role ?? '',
+    item.enabled ?? true,
+    item.visible ?? true,
+    item.checked ?? false,
+    Array.isArray(item.submenu)
+      ? item.submenu.map(serializeMenuItem)
+      : item.submenu !== undefined
+        ? 'menu-instance'
+        : undefined,
+  ]
+}
+
+export function trayMenuSignature(tip: string, template: readonly Electron.MenuItemConstructorOptions[]): string {
+  return JSON.stringify([tip, template.map(serializeMenuItem)])
+}
+
 export function buildTrayMenu({ chinese, state, actions }: TrayMenuOptions): Electron.MenuItemConstructorOptions[] {
   const accountItems = accountModeMenuItems(chinese, actions)
   return [

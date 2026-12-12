@@ -114,6 +114,8 @@ function assertPackagedGateway(packagedExecutable) {
   const resources = packagedResourcesDir(packagedExecutable)
   const cli = join(resources, 'dsh-cli.mjs')
   if (!existsSync(cli)) throw new Error('packaged resources missing dsh-cli.mjs: ' + cli)
+  const runtimeWorker = join(resources, 'agent-runtime-worker.mjs')
+  if (!existsSync(runtimeWorker)) throw new Error('packaged resources missing agent-runtime-worker.mjs: ' + runtimeWorker)
 }
 
 function assertPackagedPnpm(packagedExecutable) {
@@ -159,6 +161,21 @@ function assertAgentRuntimeResources(packagedExecutable) {
   }
   if (typeof pinnedSha === 'string' && /^[0-9a-f]{64}$/i.test(pinnedSha)) {
     if (!existsSync(runtimeDir)) throw new Error('packaged resources missing agent-runtime directory: ' + runtimeDir)
+    if (process.platform === 'win32' && typeof pin?.runtimeVersion === 'string') {
+      const unpackedDir = join(runtimeDir, pin.runtimeVersion)
+      const unpackedManifestPath = join(unpackedDir, 'runtime.json')
+      const unpackedPyExe = join(unpackedDir, 'python', 'python.exe')
+      const unpackedNodeModules = join(unpackedDir, 'node_modules')
+      if (existsSync(unpackedManifestPath) && existsSync(unpackedPyExe) && existsSync(unpackedNodeModules)) {
+        const rawManifest = JSON.parse(readFileSync(unpackedManifestPath, 'utf8'))
+        const payload = rawManifest?.payload ?? rawManifest
+        if (payload?.runtimeVersion !== pin.runtimeVersion) {
+          throw new Error(`packaged preinstalled runtime.json version mismatch: expected ${pin.runtimeVersion}, got ${String(payload?.runtimeVersion)}`)
+        }
+        console.log('✓ packaged preinstalled win-x64 Agent runtime matches pin.json version: ' + pin.runtimeVersion)
+        return { expectImportedRuntime: true }
+      }
+    }
     const zips = readdirSync(runtimeDir).filter(f => f.endsWith('.zip'))
     if (zips.length !== 1) throw new Error('expected exactly 1 agent-runtime zip, got: ' + zips.join(', '))
     const actualSha = createHash('sha256').update(readFileSync(join(runtimeDir, zips[0]))).digest('hex')
@@ -302,14 +319,20 @@ try {
     const pyBinDir = process.platform === 'win32' ? join(currentRuntime, 'python') : join(currentRuntime, 'python', 'bin')
     const pyExe = process.platform === 'win32' ? join(pyBinDir, 'python.exe') : join(pyBinDir, 'python3')
     const importDeadline = Date.now() + 180_000
+    const isRuntimeActivatedLog = () => output.includes('[desktop] agent python: imported')
+      || output.includes('[desktop] agent python: activated preinstalled runtime')
     while (Date.now() < importDeadline) {
-      if (output.includes('[desktop] agent python: import rejected') || output.includes('[desktop] agent python: download failed')) {
+      if (
+        output.includes('[desktop] agent python: import rejected')
+        || output.includes('[desktop] agent python: preinstalled runtime rejected')
+        || output.includes('[desktop] agent python: download failed')
+      ) {
         throw new Error('packaged app rejected or failed Agent runtime import:\n' + output.slice(-2000))
       }
-      if (existsSync(pyExe) && output.includes('[desktop] agent python: imported')) break
+      if (existsSync(pyExe) && isRuntimeActivatedLog()) break
       await new Promise(resolveWait => setTimeout(resolveWait, 250))
     }
-    if (!existsSync(pyExe) || !output.includes('[desktop] agent python: imported')) {
+    if (!existsSync(pyExe) || !isRuntimeActivatedLog()) {
       throw new Error('packaged app did not complete importing pinned Agent runtime into ' + currentRuntime + '\n' + output.slice(-2000))
     }
     const assertImportedPythonOutput = (result, label) => {

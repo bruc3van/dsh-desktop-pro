@@ -24,6 +24,7 @@ import {
   validateSymlinkTarget,
 } from '../src/main/agent-runtime.ts'
 import { createZipArchive, openZipArchive } from '../src/main/agent-runtime-zip.ts'
+import { pruneBeforeLicenseCollection, pruneRuntimeStage } from './lib/prune-agent-runtime.mjs'
 
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url))
 const PACK_DIR = join(APP_DIR, 'runtime-packs', 'agent')
@@ -205,7 +206,6 @@ async function installPythonPackages(pythonExe, sitePackages) {
       '-r', reqLock,
     ])
   }
-  runChecked(pythonExe, ['-m', 'compileall', '-q', sitePackages])
 }
 
 async function copyTreeDereferenced(src, dst, isTopLevel = false) {
@@ -603,6 +603,11 @@ async function main() {
   slide.addImage({ path: outPng, x: 0.5, y: 0.5, w: 1, h: 1 });
   const pptxBuf = await pptx.write({ outputType: 'nodebuffer' });
   if (!Buffer.isBuffer(pptxBuf) || pptxBuf.length === 0) throw new Error('pptxgenjs buffer empty');
+  const { PDFDocument } = require('pdf-lib');
+  const pdfDoc = await PDFDocument.create();
+  pdfDoc.addPage();
+  const pdfBytes = await pdfDoc.save();
+  if (!pdfBytes || pdfBytes.length === 0) throw new Error('pdf-lib document empty');
   console.log('NODE_SMOKE_OK');
 }
 main().catch(err => { console.error(err); process.exit(1); });
@@ -632,9 +637,9 @@ main().catch(err => { console.error(err); process.exit(1); });
       const len = relative(stageDir, f).length
       if (len > maxRel) maxRel = len
     }
-    // Prefix budget: C:\Users\<username>\AppData\Roaming\...\runtimes\agent\<version>\ (~64 chars)
-    if (64 + maxRel >= 240) {
-      throw new Error(`Windows longest runtime path (${String(maxRel)} + 64) exceeds 240-char MAX_PATH margin`)
+    // Prefix budget: C:\Users\<user>\AppData\Local\Programs\DSH Desktop Pro\resources\agent-runtime\<version>\ (~104 chars)
+    if (104 + maxRel >= 240) {
+      throw new Error(`Windows longest runtime path (${String(maxRel)} + 104) exceeds 240-char MAX_PATH margin`)
     }
     if (platPin.pythonInterpreter.url.toLowerCase().endsWith('.nupkg')) {
       const sigRaw = execFileSync('powershell.exe', [
@@ -678,7 +683,13 @@ try {
   const { pythonExe, sitePackages, abi } = await prepareInterpreter(stageDir)
   await installPythonPackages(pythonExe, sitePackages)
   await installNodePackages(stageDir, workDir)
+  await pruneBeforeLicenseCollection(stageDir, { platform, sitePackages })
   const { pythonPackages, nodePackages } = await collectLicensesAndMetadata(stageDir, sitePackages)
+  const pruneStats = await pruneRuntimeStage(stageDir, { platform })
+  console.log(
+    `✓ Pruned ${String(pruneStats.removedFiles)} redundant files (${(pruneStats.removedBytes / 1048576).toFixed(1)} MB); `
+    + `remaining ${String(pruneStats.remainingFiles)} files (${(pruneStats.remainingBytes / 1048576).toFixed(1)} MB)`,
+  )
   if (!skipSmoke) await runSmokeChecks(stageDir)
 
   const zipPath = join(outDir, platPin.fileName)

@@ -29,8 +29,8 @@ function ToastGlyph({ tone }: { tone: ToastTone }) {
   if (tone === 'err') {
     return (
       <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <circle cx="10" cy="10" r="7.5" />
-        <path d="M7.5 7.5l5 5M12.5 7.5l-5 5" />
+        <path d="M10 3.2L17.4 16a1 1 0 0 1-.86 1.5H3.46A1 1 0 0 1 2.6 16L10 3.2z" />
+        <path d="M10 8.2v3.6M10 14.3h.01" />
       </svg>
     )
   }
@@ -121,6 +121,7 @@ export function EnterpriseStatusFooter({
         description: t('wb.footer.problem', { msg: firstProblem }),
         actionLabel: t('wb.footer.open'),
         actionTab: 'overview',
+        dismissible: true,
       })
     } else if (exhaustedQuota) {
       items.push({
@@ -130,6 +131,7 @@ export function EnterpriseStatusFooter({
         description: t('wb.footer.quotaExhausted'),
         actionLabel: t('wb.footer.open'),
         actionTab: 'quotas',
+        dismissible: true,
       })
     } else if (ent.offline === true) {
       items.push({
@@ -139,6 +141,7 @@ export function EnterpriseStatusFooter({
         description: t('wb.footer.offline'),
         actionLabel: t('wb.footer.open'),
         actionTab: 'overview',
+        dismissible: true,
       })
     }
   }
@@ -167,6 +170,7 @@ export function EnterpriseStatusFooter({
         description: model.friendlyLastError !== '' ? model.friendlyLastError : t('wb.footer.runtimeIssue'),
         actionLabel: t('wb.footer.runtimeFix'),
         actionTab: runtimeTab,
+        dismissible: true,
       })
     } else if (completedBanner && isBundledReadyNow) {
       items.push({
@@ -181,6 +185,15 @@ export function EnterpriseStatusFooter({
       })
     }
   }
+
+  const activeKeysSig = items.map(i => i.key).join('\0')
+  useEffect(() => {
+    const active = new Set(activeKeysSig === '' ? [] : activeKeysSig.split('\0'))
+    setDismissedKeys(prev => {
+      const next = prev.filter(k => active.has(k))
+      return next.length === prev.length ? prev : next
+    })
+  }, [activeKeysSig])
 
   const visibleItems = items.filter(item => item.dismissible !== true || !dismissedKeys.includes(item.key))
   if (visibleItems.length === 0) return null
